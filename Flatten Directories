@@ -1,0 +1,83 @@
+#!/bin/bash
+
+# Flatten Directory Structure
+# Moves all files from selected directories into the current directory
+# and removes the empty directories
+
+# Check if any files/directories are selected
+if [ -z "$NAUTILUS_SCRIPT_SELECTED_FILE_PATHS" ]; then
+  zenity --error --text="No directories selected. Please select one or more directories to flatten."
+  exit 1
+fi
+
+# Function to check if a path is a directory
+is_directory() {
+  [ -d "$1" ]
+}
+
+# Function to flatten a single directory
+flatten_directory() {
+  local dir="$1"
+  local current_dir="$(pwd)"
+
+  if [ ! -d "$dir" ]; then
+    echo "Skipping $dir - not a directory"
+    return 1
+  fi
+
+  echo "Flattening directory: $dir"
+
+  # Find all files in the directory (recursively) and move them
+  find "$dir" -type f -print0 | while IFS= read -r -d '' file; do
+    # Get just the filename without path
+    filename=$(basename "$file")
+
+    # Handle filename conflicts by adding a number suffix
+    target="$current_dir/$filename"
+    counter=1
+
+    while [ -e "$target" ]; do
+      # Extract extension if present
+      if [[ "$filename" == *.* ]]; then
+        name="${filename%.*}"
+        ext="${filename##*.}"
+        target="$current_dir/${name}_${counter}.${ext}"
+      else
+        target="$current_dir/${filename}_${counter}"
+      fi
+      ((counter++))
+    done
+
+    # Move the file
+    if mv "$file" "$target"; then
+      echo "Moved: $file -> $target"
+    else
+      echo "Failed to move: $file"
+    fi
+  done
+
+  # Remove empty directories (from deepest to shallowest)
+  find "$dir" -type d -empty -delete 2>/dev/null
+
+  # Try to remove the main directory if it's now empty
+  if rmdir "$dir" 2>/dev/null; then
+    echo "Removed empty directory: $dir"
+  else
+    echo "Directory not empty or couldn't be removed: $dir"
+  fi
+}
+
+# Parse selected file paths and process each directory
+echo "$NAUTILUS_SCRIPT_SELECTED_FILE_PATHS" | while IFS= read -r selected_path; do
+  if [ -n "$selected_path" ]; then
+    if is_directory "$selected_path"; then
+      flatten_directory "$selected_path"
+    else
+      echo "Skipping $selected_path - not a directory"
+    fi
+  fi
+done
+
+# Show completion notification
+zenity --info --text="Flatten operation completed."
+

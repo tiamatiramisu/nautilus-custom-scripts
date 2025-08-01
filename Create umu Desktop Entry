@@ -1,0 +1,168 @@
+#!/bin/bash
+
+# Function to extract icon from exe file
+extract_exe_icon() {
+  local exe_file="$1"
+  local exe_dir=$(dirname "$exe_file")
+  local exe_name="${2%.*}" # Remove extension
+
+  # Check if wrestool is available
+  if ! command -v wrestool &>/dev/null; then
+    echo "wrestool is needed to extract icons. abort."
+    return 1
+  fi
+
+  # Define the icon path in the same directory as the executable
+  local icon_path="$exe_dir/${exe_name}-umu-icon.png"
+
+  # Check if icon already exists
+  if [ -f "$icon_path" ]; then
+    echo "$icon_path"
+    return 0
+  fi
+
+  # Create temp directory for extraction
+  local temp_dir=$(mktemp -d)
+
+  # Extract icons from exe
+  wrestool -x -t 14 "$exe_file" -o "$temp_dir" 2>/dev/null
+
+  # Check if any icons were extracted
+  if [ -z "$(ls -A "$temp_dir" 2>/dev/null)" ]; then
+    rm -rf "$temp_dir"
+    return 1
+  fi
+
+  # Find the first .ico file
+  local ico_file=$(find "$temp_dir" -name "*.ico" | head -n 1)
+
+  if [ -z "$ico_file" ]; then
+    rm -rf "$temp_dir"
+    return 1
+  fi
+
+  # If we have ImageMagick, convert to PNG
+  if command -v convert &>/dev/null; then
+    # Extract the best quality icon and resize to 256x256
+    convert "$ico_file"[0] -resize 256x256 "$icon_path" 2>/dev/null
+    if [ $? -eq 0 ]; then
+      rm -rf "$temp_dir"
+      echo "$icon_path"
+      return 0
+    fi
+  fi
+
+  # Fallback: if no ImageMagick, try to at least copy the ico file
+  local ico_path="$exe_dir/${exe_name}-umu-icon.ico"
+  cp "$ico_file" "$ico_path"
+  rm -rf "$temp_dir"
+  echo "$ico_path"
+  return 0
+}
+
+# Function to create desktop entry
+create_desktop_entry() {
+  local filepath="$1"
+  local filename=$(basename "$filepath")
+  local name="${filename%.*}"
+  local extension="${filename##*.}"
+  local extension_lower=$(echo "$extension" | tr '[:upper:]' '[:lower:]')
+
+  # Special handling for RPG Maker games
+  if [ "$filename" = "Game.exe" ]; then
+    # For RPG Maker games, try to use the parent directory name
+    local parent_dir=$(basename "$(dirname "$filepath")")
+    if [ "$parent_dir" != "." ] && [ "$parent_dir" != "/" ]; then
+      name="$parent_dir"
+      notify-send "RPG Maker Game Detected" "Using folder name '$name' as game name"
+    else
+      name="RPG Maker Game"
+      notify-send "RPG Maker Game Detected" "Using generic name. Edit the .desktop file to customize."
+    fi
+  fi
+
+  # Sanitize name for desktop file (remove spaces and special characters)
+  local desktop_filename=$(echo "$name" | sed 's/[^a-zA-Z0-9._-]/-/g')
+
+  # Determine the exec command based on file type
+  local exec_cmd
+  local icon
+  if [ "$extension_lower" = "exe" ]; then
+    # Windows executable - use umu-run
+    exec_cmd="umu-run \"$filepath\" -opengl -SkipBuildPatchPrereq"
+    # Try to extract icon from exe
+    local extracted_icon=$(extract_exe_icon "$filepath" "$name")
+    if [ $? -eq 0 ] && [ -n "$extracted_icon" ]; then
+      icon="$extracted_icon"
+    else
+      icon="wine" # Default wine icon if extraction fails
+    fi
+  else
+    # Native Linux executable
+    exec_cmd="\"$filepath\""
+    icon="application-x-executable" # Default executable icon
+  fi
+
+  # Set categories based on file type
+  local categories="Application"
+  if [ "$filename" = "Game.exe" ]; then
+    categories="Game;Application"
+  fi
+
+  # Create desktop entry content
+  local desktop_content="[Desktop Entry]
+Version=1.0
+Type=Application
+Name=$name
+Comment=Launch $name
+Exec=$exec_cmd
+Icon=$icon
+Terminal=false
+StartupNotify=true
+Categories=$categories;"
+
+  # Determine where to save the desktop entry
+  local desktop_dir="$HOME/.local/share/applications"
+  mkdir -p "$desktop_dir"
+
+  local desktop_file="$desktop_dir/$desktop_filename.desktop"
+
+  # Check if desktop file already exists
+  if [ -f "$desktop_file" ]; then
+    # Simple notification about existing file
+    notify-send "Desktop Entry Exists" "Entry for '$name' already exists. Overwriting."
+  fi
+
+  # Write the desktop entry
+  echo "$desktop_content" >"$desktop_file"
+
+  # Make it executable
+  chmod +x "$desktop_file"
+
+  # Update desktop database
+  if command -v update-desktop-database &>/dev/null; then
+    update-desktop-database "$desktop_dir" 2>/dev/null
+  fi
+
+  # Notify user
+  notify-send "Desktop Entry Created" "Created launcher for '$name'"
+}
+
+# Main script
+echo "$NAUTILUS_SCRIPT_SELECTED_FILE_PATHS" | while IFS= read -r filepath; do
+  # Check if the file exists and is a regular file
+  if [ -f "$filepath" ]; then
+    # Check if it's executable or an .exe file
+    if [ -x "$filepath" ] || [[ "${filepath,,}" == *.exe ]]; then
+      create_desktop_entry "$filepath"
+    else
+      # Try to make it executable if it's not
+      chmod +x "$filepath" 2>/dev/null
+      if [ $? -eq 0 ]; then
+        create_desktop_entry "$filepath"
+      else
+        notify-send "Not Executable" "$(basename "$filepath") is not an executable file"
+      fi
+    fi
+  fi
+done

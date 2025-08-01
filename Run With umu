@@ -1,0 +1,20 @@
+#!/bin/bash
+
+# Read the selected file paths
+echo "$NAUTILUS_SCRIPT_SELECTED_FILE_PATHS" | while IFS= read -r filepath; do
+    # Check if the file exists
+    if [ -f "$filepath" ]; then
+        # Get the file extension (case-insensitive check)
+        extension="${filepath##*.}"
+        extension_lower=$(echo "$extension" | tr '[:upper:]' '[:lower:]')
+        
+        # Check if it's an exe file
+        if [ "$extension_lower" = "exe" ]; then
+            # Run the exe with umu-run and the specified parameters
+            umu-run "$filepath" -opengl -SkipBuildPatchPrereq &
+        else
+            # Optional: Show a notification for non-exe files
+            notify-send "Not an EXE file" "Selected file is not a Windows executable"
+        fi
+    fi
+done
